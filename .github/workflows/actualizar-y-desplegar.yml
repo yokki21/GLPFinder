@@ -81,8 +81,19 @@ jobs:
         with:
           path: public
 
+      # GitHub a veces responde "Deployment failed, try again later": se reintenta una vez al minuto
       - name: Publicar en GitHub Pages
         id: despliegue
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Esperar antes de reintentar
+        if: steps.despliegue.outcome == 'failure'
+        run: sleep 60
+
+      - name: Publicar en GitHub Pages (reintento)
+        id: despliegue2
+        if: steps.despliegue.outcome == 'failure'
         uses: actions/deploy-pages@v4
 
       # Aviso diario a Bing y otros buscadores (IndexNow) en la ejecución de las 6:17 UTC o al lanzarla a mano
