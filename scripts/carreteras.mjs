@@ -45,6 +45,9 @@ export function extraerCarretera(direccion) {
     // Las nacionales radiales se escriben a veces en romanos (N-IV): se mantienen así, como en las señales
     codigo = `${m[1]}-${m[2]}`;
     if (m[1] !== "N" && ROMANOS[m[2]]) codigo = `${m[1]}-${ROMANOS[m[2]]}`;
+    // N-1 y N-I son la misma carretera: las radiales (1 a 6) se escriben siempre en romanos
+    const ARABIGO_A_ROMANO = { 1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI" };
+    if (m[1] === "N" && ARABIGO_A_ROMANO[m[2]]) codigo = `N-${ARABIGO_A_ROMANO[m[2]]}`;
     resto = d.slice(m.index + m[0].length);
   } else if (!m) {
     for (const [re, c] of NOMBRES) if (re.test(d)) { codigo = c; break; }
