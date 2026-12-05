@@ -9,11 +9,14 @@
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { construirGuias } from "./guias.mjs";
+import { extraerCarretera, ordenCarretera, DESCRIPCION } from "./carreteras.mjs";
 import path from "node:path";
 
 const SITE_URL = (process.env.SITE_URL || "https://glpfinder.es/").replace(/\/?$/, "/");
 const PUBLIC = "public";
 const MIN_MUNICIPIO = 3; // gasolineras mínimas para que un municipio tenga página propia
+const MIN_CARRETERA = 3; // gasolineras mínimas para que una carretera tenga página propia
+const CCAA_DE_PROV = (p) => (PROVINCIAS[p] || [])[1];
 
 const CAMPO_GLP = "Precio Gases licuados del petróleo";
 
@@ -303,7 +306,7 @@ function graficaSVG(hist) {
             </svg>`;
 }
 
-async function fichaEstacion(e, { estaciones, infoProv, infoMun, mediaNac, fecha, hoyISO }) {
+async function fichaEstacion(e, { estaciones, infoProv, infoMun, mediaNac, fecha, hoyISO, porCarretera }) {
   const prov = infoProv[e.prov];
   const mun = infoMun[`${e.prov}|${e.municipio}`];
   const prefijo = "../../";
@@ -395,7 +398,8 @@ async function fichaEstacion(e, { estaciones, infoProv, infoMun, mediaNac, fecha
             <ul class="lista-cercanas">
 ${listaCercanas}
             </ul>
-            <p class="ficha-mas"><a href="../../${mun && mun.ruta ? mun.ruta : `glp/${prov.sp}/`}">Ver todas las gasolineras de GLP de ${esc(mun && mun.ruta ? e.municipio : prov.nombre)}</a></p>
+            <p class="ficha-mas"><a href="../../${mun && mun.ruta ? mun.ruta : `glp/${prov.sp}/`}">Ver todas las gasolineras de GLP de ${esc(mun && mun.ruta ? e.municipio : prov.nombre)}</a></p>${e.carretera && porCarretera[e.carretera.codigo] ? `
+            <p class="ficha-mas"><a href="../../glp/carreteras/${slug(e.carretera.codigo)}/">Gasolineras de GLP en la ${esc(e.carretera.codigo)}${e.carretera.km != null ? `, de kilómetro a kilómetro` : ""}</a></p>` : ""}
         </section>
 ${CTA_TELEGRAM}
 ${faqHTML(faq)}`,
@@ -417,8 +421,13 @@ async function main() {
     municipio: (e.Municipio || titulo(e.Localidad || "")).trim(), cp: e["C.P."],
     lat: num(e.Latitud), lng: num(e["Longitud (WGS84)"]), precio: num(e[CAMPO_GLP]),
     prov: String(e.IDProvincia || String(e["C.P."] || "").padStart(5, "0").slice(0, 2)).padStart(2, "0"),
+    carretera: extraerCarretera(e["Dirección"]),
   })).filter((e) => e.precio > 0 && PROVINCIAS[e.prov] && isFinite(e.lat) && isFinite(e.lng));
   for (const e of estaciones) e.slug = slugEstacion(e.rotulo, e.municipio, e.id);
+  // Carreteras con al menos 3 gasolineras de GLP: tienen su propia página
+  const porCarretera = {};
+  for (const e of estaciones) if (e.carretera) (porCarretera[e.carretera.codigo] ||= []).push(e);
+  for (const c of Object.keys(porCarretera)) if (porCarretera[c].length < MIN_CARRETERA) delete porCarretera[c];
   // Nombre para títulos: "REPSOL Getafe"; si hay varias de la misma marca en el municipio, se añade la calle
   const repetidos = {};
   for (const e of estaciones) repetidos[`${e.rotulo}|${e.municipio}`] = (repetidos[`${e.rotulo}|${e.municipio}`] || 0) + 1;
@@ -543,7 +552,7 @@ ${faqHTML(faqM)}
 
   // ---------- fichas de gasolinera ----------
   for (const e of estaciones) {
-    await fichaEstacion(e, { estaciones, infoProv, infoMun, mediaNac, fecha, hoyISO });
+    await fichaEstacion(e, { estaciones, infoProv, infoMun, mediaNac, fecha, hoyISO, porCarretera });
     urls.push({ loc: `${SITE_URL}gasolinera/${e.slug}/`, freq: "daily", pri: "0.5" });
   }
 
@@ -604,6 +613,172 @@ ${guias.map((g) => `                <li><a href="../guias/${g.slug}/">${esc(g.co
             </ul>
         </section>`;
 
+
+  // ---------- carreteras ----------
+  const codigos = Object.keys(porCarretera).sort(ordenCarretera);
+  const itemsCa = [{ nombre: "Precios del GLP", href: "../../", ruta: "glp/" }, { nombre: "Por carretera", href: "../", ruta: "glp/carreteras/" }];
+  const resumenCa = [];
+  for (const cod of codigos) {
+    const lista = porCarretera[cod].slice().sort((a, b) => (a.carretera.km ?? 1e9) - (b.carretera.km ?? 1e9) || a.prov.localeCompare(b.prov));
+    const sc = slug(cod), ruta = `glp/carreteras/${sc}/`;
+    const m = media(lista.map((e) => e.precio));
+    const barata = lista.reduce((x, y) => (y.precio < x.precio ? y : x));
+    const provs = [...new Set(lista.map((e) => PROVINCIAS[e.prov][0]))];
+    resumenCa.push({ cod, sc, n: lista.length, min: barata.precio });
+    const desc = DESCRIPCION[cod];
+    const kmTxt = (e) => (e.carretera.km != null ? `km ${String(e.carretera.km).replace(".", ",")}` : "");
+    const filas = lista.map((e) => {
+      const cls = e.precio <= m - 0.015 ? "barato" : e.precio >= m + 0.015 ? "caro" : "medio";
+      return `            <tr>
+                <td class="t-pos">${e.carretera.km != null ? Math.round(e.carretera.km) : "—"}</td>
+                <td class="t-est"><div class="t-est-in"><img src="../../../img/marcas/${logo(e.rotulo)}" alt="" width="22" height="22" loading="lazy"><span><a class="t-ficha" href="../../../gasolinera/${e.slug}/"><strong>${esc(e.rotulo)}</strong></a><small>${e.carretera.km != null ? `${kmTxt(e)} · ` : ""}${esc(e.municipio)} (${esc(PROVINCIAS[e.prov][0])})</small></span></div></td>
+                <td class="t-precio"><span class="tag tag--${cls}">${euro(e.precio)}</span></td>
+                <td class="t-mapa"><a href="../../../index.html?id=${encodeURIComponent(e.id)}&amp;lat=${e.lat}&amp;lng=${e.lng}" aria-label="Ver ${esc(e.rotulo)} en el mapa">Ver en el mapa</a></td>
+            </tr>`;
+    }).join("\n");
+    const faq = [
+      [`¿Dónde repostar GLP en la ${cod}?`, `En la ${cod} hay ${lista.length} gasolineras con GLP (autogás) en ${provs.length === 1 ? "la provincia de " + provs[0] : provs.length + " provincias: " + provs.join(", ")}. La lista de esta página las ordena por punto kilométrico.`],
+      [`¿Cuál es la gasolinera de GLP más barata de la ${cod}?`, `${barata.rotulo} en ${barata.municipio} (${PROVINCIAS[barata.prov][0]})${kmTxt(barata) ? ", " + kmTxt(barata) : ""}, a ${euro(barata.precio)} el litro según los precios oficiales del ${fecha}.`],
+      [`¿Cuánto cuesta el GLP en la ${cod}?`, `De media ${euro(m)} el litro, frente a ${euro(mediaNac)} de media en España.`],
+    ];
+    const html = pagina({
+      prefijo: "../../../", ruta,
+      title: `Gasolineras de GLP en la ${cod}: precios por kilómetro | glpfinder`,
+      description: `Las ${lista.length} gasolineras con GLP de la ${cod}${desc ? ", " + desc : ""}, ordenadas por kilómetro con su precio de hoy. La más barata: ${barata.rotulo} ${barata.municipio}, ${euro(barata.precio)}/L.`,
+      h1: `Gasolineras de GLP en la ${cod}`,
+      lead: `${desc ? esc(desc) + ". " : ""}${lista.length} gasolineras con autogás ordenadas por punto kilométrico. Precios oficiales del ${esc(fecha)}.`,
+      jsonld: [jsonMigas([...itemsCa.map((it) => ({ ...it, href: "../" + it.href })), { nombre: cod, href: "./", ruta }]), jsonFAQ(faq)],
+      cuerpo: {
+        migas: migas("../../../", [...itemsCa.map((it) => ({ ...it, href: "../" + it.href })), { nombre: cod, href: "./", ruta }]),
+        html: `${resumen([[euro(barata.precio), "La más barata de la " + cod], [euro(m), "Media en la " + cod], [String(lista.length), "Gasolineras con GLP"]])}
+        <p class="seo-texto">Si viajas por la ${esc(cod)}, la gasolinera con el GLP más barato es <strong>${esc(barata.rotulo)}</strong> en ${esc(barata.municipio)} (${esc(PROVINCIAS[barata.prov][0])})${kmTxt(barata) ? ", " + kmTxt(barata) : ""}, a ${euro(barata.precio)} el litro. Las gasolineras sin punto kilométrico en su dirección aparecen al final. Para planificar el viaje con paradas, usa las <a href="../../../index.html">rutas del mapa</a>.</p>
+        <section class="seo-bloque">
+            <h2>Gasolineras de GLP en la ${esc(cod)} por kilómetro</h2>
+        <div class="tabla-envoltorio">
+        <table class="tabla-precios">
+            <thead><tr><th scope="col">Km</th><th scope="col">Gasolinera</th><th scope="col">Precio GLP</th><th scope="col"><span class="sr-only">Mapa</span></th></tr></thead>
+            <tbody>
+${filas}
+            </tbody>
+        </table>
+        </div>
+        </section>
+${CTA_TELEGRAM}
+${faqHTML(faq)}
+        <p class="seo-cta"><a class="btn btn--primario" href="../">Ver otras carreteras</a></p>`,
+      },
+    });
+    await mkdir(path.join(PUBLIC, ruta), { recursive: true });
+    await writeFile(path.join(PUBLIC, ruta, "index.html"), html);
+    urls.push({ loc: SITE_URL + ruta, freq: "daily", pri: "0.6" });
+  }
+  if (codigos.length) {
+    const lista = resumenCa.map((c) => `                <li><a href="${c.sc}/">${esc(c.cod)}</a><span>${c.n} gasolineras · desde ${euro(c.min)}</span></li>`).join("\n");
+    const htmlCa = pagina({
+      prefijo: "../../", ruta: "glp/carreteras/",
+      title: "Gasolineras de GLP por carretera y autovía | glpfinder",
+      description: `Dónde repostar GLP en las autovías y carreteras nacionales de España: ${codigos.length} carreteras con sus gasolineras de autogás ordenadas por kilómetro y su precio de hoy.`,
+      h1: "Gasolineras de GLP por carretera",
+      lead: `Para viajar con GLP: las gasolineras de autogás de cada autovía y carretera nacional, ordenadas por kilómetro. Precios del ${esc(fecha)}.`,
+      jsonld: [jsonMigas(itemsCa.map((it) => ({ ...it, href: it.ruta === "glp/" ? "../" : "./" })))],
+      cuerpo: {
+        migas: migas("../../", itemsCa.map((it) => ({ ...it, href: it.ruta === "glp/" ? "../" : "./" }))),
+        html: `        <section class="seo-bloque">
+            <ul class="lista-enlaces lista-carreteras">
+${lista}
+            </ul>
+        </section>
+${CTA_TELEGRAM}`,
+      },
+    });
+    await mkdir(path.join(PUBLIC, "glp", "carreteras"), { recursive: true });
+    await writeFile(path.join(PUBLIC, "glp", "carreteras", "index.html"), htmlCa);
+    urls.push({ loc: SITE_URL + "glp/carreteras/", freq: "daily", pri: "0.7" });
+  }
+  const bloqueCarreteras = codigos.length ? `        <section class="seo-bloque">
+            <h2>GLP por carretera</h2>
+            <p class="seo-texto">¿Vas de viaje? Consulta las gasolineras de GLP de cada autovía ordenadas por kilómetro: ${resumenCa.slice(0, 8).map((c) => `<a href="carreteras/${c.sc}/">${esc(c.cod)}</a>`).join(", ")} y <a href="carreteras/">todas las carreteras</a>.</p>
+        </section>` : "";
+
+
+  // ---------- evolución del precio (informe siempre actualizado) ----------
+  const hists = new Map();
+  for (const e of estaciones) hists.set(e.id, await leerHistorial(e.id));
+  const porDia = {};
+  for (const h of hists.values()) for (const r of h) (porDia[r.fecha] ||= []).push(r.precio);
+  const serie = Object.keys(porDia).sort().filter((f) => porDia[f].length >= 100).map((f) => ({ fecha: f, precio: +media(porDia[f]).toFixed(4) }));
+  let bloqueEvolucion = "";
+  if (serie.length >= 7) {
+    const dias = Math.min(30, serie.length - 1);
+    const ref = serie[serie.length - 1 - dias];
+    const actual = serie[serie.length - 1];
+    const variaciones = estaciones.map((e) => {
+      const antes = precioHace(hists.get(e.id), actual.fecha, dias);
+      return antes ? { ...e, antes, dif: e.precio - antes } : null;
+    }).filter(Boolean);
+    const cambiaron = variaciones.filter((v) => Math.abs(v.dif) >= 0.0005);
+    const bajadas = cambiaron.filter((v) => v.dif < 0).sort((a, b) => a.dif - b.dif).slice(0, 10);
+    const subidas = cambiaron.filter((v) => v.dif > 0).sort((a, b) => b.dif - a.dif).slice(0, 10);
+    const porC = {};
+    for (const v of variaciones) (porC[CCAA_DE_PROV(v.prov)] ||= []).push(v);
+    const filasCCAA = Object.entries(porC).filter(([c]) => CCAA[c]).map(([c, l]) => ({ c, ahora: media(l.map((v) => v.precio)), antes: media(l.map((v) => v.antes)) }))
+      .sort((a, b) => (a.ahora - a.antes) - (b.ahora - b.antes));
+    const dNac = actual.precio - ref.precio;
+    const ctsTxt = (d) => { const c = Math.round(Math.abs(d) * 1000) / 10; return (Number.isInteger(c) ? String(c) : c.toFixed(1).replace(".", ",")) + (c === 1 ? " céntimo" : " céntimos"); };
+    const flecha = (d) => (Math.abs(d) < 0.0005 ? "=" : d < 0 ? "▼ " + ctsTxt(d) : "▲ " + ctsTxt(d));
+    const listaVar = (l) => l.length ? `            <ul class="lista-cercanas">
+${l.map((v) => `                <li><img src="../../img/marcas/${logo(v.rotulo)}" alt="" width="22" height="22" loading="lazy"><span class="cerca-txt"><a href="../../gasolinera/${v.slug}/">${esc(v.rotulo)}</a><small>${esc(v.municipio)} (${esc(PROVINCIAS[v.prov][0])}) · antes ${euro(v.antes)}</small></span><span class="tag tag--${v.dif < 0 ? "barato" : "caro"}">${euro(v.precio)}</span></li>`).join("\n")}
+            </ul>` : `            <p class="seo-texto">Ninguna en este periodo.</p>`;
+    const periodo = `del ${fechaCorta(ref.fecha)} al ${fechaCorta(actual.fecha)}`;
+    const faqE = [
+      ["¿Ha subido o bajado el GLP este mes?", `En los últimos ${dias} días (${periodo}) la media nacional del GLP ha ${Math.abs(dNac) < 0.0005 ? "seguido igual" : (dNac < 0 ? "bajado " : "subido ") + ctsTxt(dNac)}: de ${euro(ref.precio)} a ${euro(actual.precio)} el litro.`],
+      ["¿Cada cuánto cambia el precio del GLP?", `Bastante menos que el de la gasolina o el diésel. En los últimos ${dias} días cambió el precio el ${Math.round(cambiaron.length / Math.max(variaciones.length, 1) * 100)} % de las gasolineras con GLP; el resto lo mantuvo.`],
+    ];
+    const itemsE = [{ nombre: "Precios del GLP", href: "../", ruta: "glp/" }, { nombre: "Evolución", href: "./", ruta: "glp/evolucion/" }];
+    const htmlE = pagina({
+      prefijo: "../../", ruta: "glp/evolucion/",
+      title: `Evolución del precio del GLP en España: últimos ${dias} días | glpfinder`,
+      description: `El precio medio del GLP ha ${Math.abs(dNac) < 0.0005 ? "seguido igual" : (dNac < 0 ? "bajado " : "subido ") + ctsTxt(dNac)} en ${dias} días (${euro(actual.precio)}/L). Evolución diaria, comunidades donde más cambia y mayores bajadas y subidas.`,
+      h1: "Evolución del precio del GLP",
+      lead: `Cómo ha cambiado el precio del autogás en España ${esc(periodo)}, con los datos oficiales que glpfinder guarda cada día.`,
+      jsonld: [jsonMigas(itemsE), jsonFAQ(faqE)],
+      cuerpo: {
+        migas: migas("../../", itemsE),
+        html: `${resumen([[euro(actual.precio), "Media nacional hoy"], [flecha(dNac), `En ${dias} días`], [`${cambiaron.length}`, "Gasolineras que han cambiado el precio"]])}
+        <section class="seo-bloque">
+            <h2>Media nacional día a día</h2>
+            ${graficaSVG(serie.slice(-180))}
+        </section>
+        <section class="seo-bloque">
+            <h2>Por comunidad autónoma</h2>
+        <div class="tabla-envoltorio">
+        <table class="tabla-precios">
+            <thead><tr><th scope="col">Comunidad</th><th scope="col">Hace ${dias} días</th><th scope="col">Hoy</th><th scope="col">Cambio</th></tr></thead>
+            <tbody>
+${filasCCAA.map((f) => `            <tr><td>${esc(CCAA[f.c])}</td><td>${euro(f.antes)}</td><td>${euro(f.ahora)}</td><td>${flecha(f.ahora - f.antes)}</td></tr>`).join("\n")}
+            </tbody>
+        </table>
+        </div>
+        </section>
+        <section class="seo-bloque">
+            <h2>Las mayores bajadas</h2>
+${listaVar(bajadas)}
+        </section>
+        <section class="seo-bloque">
+            <h2>Las mayores subidas</h2>
+${listaVar(subidas)}
+        </section>
+${CTA_TELEGRAM}
+${faqHTML(faqE)}
+        <p class="seo-cta"><a class="btn btn--primario" href="../../index.html">Buscar el GLP más barato</a></p>`,
+      },
+    });
+    await mkdir(path.join(PUBLIC, "glp", "evolucion"), { recursive: true });
+    await writeFile(path.join(PUBLIC, "glp", "evolucion", "index.html"), htmlE);
+    urls.push({ loc: SITE_URL + "glp/evolucion/", freq: "daily", pri: "0.7" });
+    bloqueEvolucion = `        <p class="seo-texto">En los últimos ${dias} días la media nacional ha ${Math.abs(dNac) < 0.0005 ? "seguido igual" : (dNac < 0 ? "bajado " : "subido ") + ctsTxt(dNac)}. <a href="evolucion/">Ver la evolución del precio del GLP</a>.</p>`;
+  }
+
   // ---------- página general ----------
   const porCCAA = {};
   for (const p of resumenProv) (porCCAA[p.ccaa] ||= []).push(p);
@@ -633,6 +808,7 @@ ${ps.sort((a, b) => a.nombre.localeCompare(b.nombre, "es")).map((p) => `        
     cuerpo: {
       migas: migas("../", itemsG),
       html: `${resumen([[euro(mediaNac), "Media nacional"], [euro(ordenadas[0].precio), "La más barata de España"], [String(estaciones.length), "Gasolineras con GLP"]])}
+${bloqueEvolucion}
         <p class="seo-texto">Hoy el GLP cuesta de media ${euro(mediaNac)} el litro en España. La provincia con el autogás más barato es <strong>${esc(provBarata.nombre)}</strong> (${euro(provBarata.media)} de media) y la más cara, ${esc(provCara.nombre)} (${euro(provCara.media)}).</p>
         <section class="seo-bloque">
             <h2>Las 15 gasolineras de GLP más baratas de España</h2>
@@ -644,6 +820,7 @@ ${tablaEstaciones(top, "../", { mediaRef: mediaNac })}
 ${bloquesCCAA}
             </div>
         </section>
+${bloqueCarreteras}
 ${bloqueGuias}
 ${CTA_TELEGRAM}
 ${faqHTML(faqG)}
@@ -661,7 +838,8 @@ ${urls.map((u) => `  <url><loc>${u.loc}</loc><lastmod>${hoyISO}</lastmod><change
 `;
   await writeFile(path.join(PUBLIC, "sitemap.xml"), sitemap);
   await writeFile(path.join(PUBLIC, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${SITE_URL}sitemap.xml\n`);
-  console.log(`Páginas generadas: ${urls.length - 1} (provincias: ${resumenProv.length}, fichas: ${estaciones.length}).`);
+  console.log(`Páginas generadas: ${urls.length - 1} (provincias: ${resumenProv.length}, fichas: ${estaciones.length}, carreteras: ${codigos.length}).`);
+  await writeFile(path.join(PUBLIC, "data", "estado-paginas.txt"), `${new Date().toISOString()}\npáginas: ${urls.length - 1}\nfichas: ${estaciones.length}\ncarreteras: ${resumenCa.map((c) => `${c.cod} (${c.n})`).join(", ")}\nsin km: ${estaciones.filter((e) => e.carretera && e.carretera.km == null).length} de ${estaciones.filter((e) => e.carretera).length}\n`);
 }
 
 main().catch((e) => { console.error("Error generando páginas:", e); process.exit(1); });

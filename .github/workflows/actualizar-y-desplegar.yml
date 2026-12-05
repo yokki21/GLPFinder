@@ -29,6 +29,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Hora de la ejecución
+        id: hora
+        run: echo "h=$(date -u +%H)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -80,6 +84,12 @@ jobs:
       - name: Publicar en GitHub Pages
         id: despliegue
         uses: actions/deploy-pages@v4
+
+      # Aviso diario a Bing y otros buscadores (IndexNow) en la ejecución de las 6:17 UTC o al lanzarla a mano
+      - name: Avisar a los buscadores (IndexNow)
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 */2 * * *' && startsWith(steps.hora.outputs.h, '06')
+        continue-on-error: true
+        run: node scripts/indexnow.mjs
 
       # Cloudflare Pages (uso comercial permitido y cabeceras de seguridad, ver public/_headers).
       # Solo se ejecuta cuando existen los secretos CLOUDFLARE_API_TOKEN y CLOUDFLARE_ACCOUNT_ID.
