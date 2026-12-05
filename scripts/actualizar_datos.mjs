@@ -7,8 +7,15 @@
 import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 
-const URL_MINISTERIO =
-  "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/";
+// El Ministerio cambió de servidor en 2026: el antiguo (sedeaplicaciones.minetur.gob.es) responde 503.
+// Se prueba primero el nuevo y, si falla, el antiguo. Las rutas y el formato son los mismos.
+const SERVIDORES = [
+  "https://energia.serviciosmin.gob.es/ServiciosRestCarburantes/PreciosCarburantes/",
+  "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/",
+];
+let servidorOK = SERVIDORES[0];
+// Si el Ministerio no responde, se vuelve a publicar la última copia buena de la web en vez de fallar
+const COPIA_PUBLICADA = "https://glpfinder.es/data/precios.json";
 const DIR_DATOS = path.join("public", "data");
 const DIR_HISTORIAL = path.join(DIR_DATOS, "historial");
 const DIAS_HISTORIAL = 400;
@@ -23,21 +30,26 @@ const CAMPOS = [
 const aNumero = (txt) => (txt ? parseFloat(String(txt).replace(",", ".")) : NaN);
 
 async function descargar() {
-  for (let intento = 1; intento <= 4; intento++) {
-    try {
-      const res = await fetch(URL_MINISTERIO, { signal: AbortSignal.timeout(120_000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const datos = await res.json();
-      if (!Array.isArray(datos.ListaEESSPrecio) || datos.ListaEESSPrecio.length < 1000) {
-        throw new Error("Respuesta incompleta del Ministerio");
+  let ultimo;
+  for (let ronda = 1; ronda <= 3; ronda++) {
+    for (const base of SERVIDORES) {
+      try {
+        const res = await fetch(`${base}EstacionesTerrestres/`, { signal: AbortSignal.timeout(120_000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const datos = await res.json();
+        if (!Array.isArray(datos.ListaEESSPrecio) || datos.ListaEESSPrecio.length < 1000) {
+          throw new Error("Respuesta incompleta del Ministerio");
+        }
+        servidorOK = base;
+        return datos;
+      } catch (e) {
+        ultimo = e;
+        console.warn(`Ronda ${ronda}, ${new URL(base).host}: ${e.message}`);
       }
-      return datos;
-    } catch (e) {
-      console.warn(`Intento ${intento} fallido: ${e.message}`);
-      if (intento === 4) throw e;
-      await new Promise((r) => setTimeout(r, intento * 15_000));
     }
+    if (ronda < 3) await new Promise((r) => setTimeout(r, ronda * 30_000));
   }
+  throw ultimo;
 }
 
 function media(lista, campo) {
@@ -125,7 +137,7 @@ async function rellenarHuecos(hoy) {
     if (f < primera || (cuenta[f] || 0) >= 100) continue;
     const [a, m, d] = f.split("-");
     try {
-      const res = await fetch(`${URL_MINISTERIO.replace("EstacionesTerrestres/", "EstacionesTerrestresHist/")}${d}-${m}-${a}`, { signal: AbortSignal.timeout(120_000) });
+      const res = await fetch(`${servidorOK}EstacionesTerrestresHist/${d}-${m}-${a}`, { signal: AbortSignal.timeout(120_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const lista = (await res.json()).ListaEESSPrecio || [];
       const conGLP = lista.filter((e) => aNumero(e[CAMPO_GLP]) > 0);
@@ -138,10 +150,25 @@ async function rellenarHuecos(hoy) {
   }
 }
 
+// Plan B: el Ministerio no responde. Se reutiliza la última copia publicada (la web avisa sola si tiene
+// más de 24 h) y no se toca el historial, para no apuntar como de hoy un precio que no es de hoy.
+async function usarCopiaPublicada(motivo) {
+  const res = await fetch(COPIA_PUBLICADA, { signal: AbortSignal.timeout(60_000) });
+  if (!res.ok) throw new Error(`Tampoco se pudo leer la copia publicada: HTTP ${res.status}`);
+  const copia = await res.json();
+  if (!Array.isArray(copia.filas) || copia.filas.length < 100) throw new Error("La copia publicada está incompleta");
+  await mkdir(DIR_DATOS, { recursive: true });
+  await writeFile(path.join(DIR_DATOS, "precios.json"), JSON.stringify({ ...copia, cambios: [] }));
+  console.log(`::warning::El Ministerio no responde (${motivo}). Se vuelve a publicar la copia del ${copia.Fecha}.`);
+}
+
 async function main() {
-  const datos = process.argv[2]
-    ? JSON.parse(await readFile(process.argv[2], "utf8"))
-    : await descargar();
+  let datos;
+  if (process.argv[2]) datos = JSON.parse(await readFile(process.argv[2], "utf8"));
+  else {
+    try { datos = await descargar(); }
+    catch (e) { return usarCopiaPublicada(e.message); }
+  }
   const todas = datos.ListaEESSPrecio;
 
   const conGLP = todas
