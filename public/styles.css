@@ -964,6 +964,8 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .map-stamp--viejo svg { color: var(--caro); }
 .map-stamp--viejo strong { color: var(--caro-texto); }
 .map-stamp--viejo span { display: block !important; color: var(--caro-texto); }
+/* Aviso en las páginas de precios cuando no se han podido actualizar (scripts/generar_paginas.mjs) */
+.page-band .aviso-datos { margin-top: 14px; padding: 10px 14px; border-radius: 10px; background: var(--caro-fondo); color: var(--caro-texto); font-size: 15px; font-weight: 600; line-height: 1.4; }
 
 /* Canal de Telegram */
 .cta-telegram { display: flex; align-items: center; gap: 16px; padding: 18px 20px; border-radius: var(--r-l); background: var(--negro); color: var(--blanco); text-decoration: none; }

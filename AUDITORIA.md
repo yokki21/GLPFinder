@@ -6,6 +6,20 @@ Cómo se ha hecho: lectura completa del código del repositorio, revisión de lo
 
 ---
 
+## Estado (20/12/2026, segunda sesión)
+
+Hecho todo lo de «Arreglar ya» salvo lo que depende de ti:
+
+- **Descarga de precios**: `actualizar_datos.mjs` prueba el Ministerio, después el Worker de Cloudflare (`/ministerio/`) y después una copia subida desde casa (`scripts/subir_desde_casa.mjs`). El registro muestra la causa real de cada fallo. **Para que funcione hay que configurar los secretos y el Worker: ver `docs/DESCARGA_PRECIOS.md`.** Se ha confirmado que la URL del Ministerio carga desde una conexión doméstica, así que es un bloqueo por origen.
+- **Aviso**: la Action termina en error (y GitHub manda correo) si lo publicado tiene más de 24 h (`scripts/comprobar_frescura.mjs`).
+- **Bot**: no publica el resumen ni los cambios con datos de más de 24 h, y sus respuestas avisan de la fecha. Lo mismo el respaldo manual `publicar_telegram.mjs`.
+- **Páginas**: con datos viejos dicen «el 9 de diciembre» en vez de «hoy» y muestran un aviso. El FAQ ya no promete «cada dos horas».
+- **Sitemap**: `lastmod` es la fecha del último cambio de precio; se han quitado `changefreq` y `priority`. Las guías usan esa misma fecha en `dateModified`.
+- **Mapa**: `preconnect` a ign.es sin `crossorigin`; la estrella de favorita se deshace y avisa si no se puede guardar.
+- **Pendiente (tuyo)**: revisar la indexación en Search Console.
+
+---
+
 ## 0. Lo urgente: la web lleva 11 días con los precios del 9 de diciembre
 
 Este es el hallazgo más importante de la auditoría. Va por delante del resto porque afecta a todo lo demás: SEO, la confianza del usuario, el canal de Telegram y la aprobación de AdSense.

@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import { construirGuias } from "./guias.mjs";
 import { extraerCarretera, ordenCarretera, DESCRIPCION } from "./carreteras.mjs";
 import path from "node:path";
+import { datosViejos, diaMes } from "./fecha.mjs";
 
 const SITE_URL = (process.env.SITE_URL || "https://glpfinder.es/").replace(/\/?$/, "/");
 const PUBLIC = "public";
@@ -19,6 +20,10 @@ const MIN_CARRETERA = 3; // gasolineras mínimas para que una carretera tenga p�
 const CCAA_DE_PROV = (p) => (PROVINCIAS[p] || [])[1];
 
 const CAMPO_GLP = "Precio Gases licuados del petróleo";
+
+// "hoy" solo si los precios son de las últimas 24 h. Si no se han podido actualizar, los textos dicen
+// la fecha real ("el 9 de diciembre") y todas las páginas muestran un aviso (se fija en main()).
+let HOY = "hoy", HOY_M = "Hoy", AVISO_VIEJOS = "";
 
 const CCAA = {
   "01": "Andalucía", "02": "Aragón", "03": "Asturias", "04": "Illes Balears", "05": "Canarias",
@@ -105,7 +110,7 @@ function pagina({ prefijo, ruta, title, description, h1, lead, cuerpo, jsonld = 
     <link rel="icon" type="image/svg+xml" href="${prefijo}img/favicon.svg">
     <link rel="icon" type="image/png" sizes="32x32" href="${prefijo}img/favicon-32.png">
     <link rel="apple-touch-icon" href="${prefijo}img/apple-touch-icon.png">
-    <link rel="stylesheet" href="${prefijo}styles.css?v=21">
+    <link rel="stylesheet" href="${prefijo}styles.css?v=22">
     <script data-goatcounter="https://glpfinder.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
 ${jsonld.map((j) => `    <script type="application/ld+json">${JSON.stringify(j)}</script>`).join("\n")}
 </head>
@@ -132,7 +137,7 @@ ${jsonld.map((j) => `    <script type="application/ld+json">${JSON.stringify(j)}
         <div class="page-band-inner">
 ${cuerpo.migas}
             <h1>${esc(h1)}</h1>
-            <p>${lead}</p>
+            <p>${lead}</p>${AVISO_VIEJOS}
         </div>
     </div>
 
@@ -238,6 +243,12 @@ async function leerHistorial(id) {
   const f = path.join(PUBLIC, "data", "historial", `${id}.json`);
   if (!existsSync(f)) return [];
   try { return JSON.parse(await readFile(f, "utf8")).filter((r) => r.precio > 0); } catch { return []; }
+}
+
+// Fecha (AAAA-MM-DD) del último cambio de precio; si nunca ha cambiado, la del primer registro
+function ultimoCambio(hist) {
+  for (let k = hist.length - 1; k > 0; k--) if (Math.abs(hist[k].precio - hist[k - 1].precio) >= 0.0005) return hist[k].fecha;
+  return hist[0]?.fecha || null;
 }
 
 // Precio de hace n días (el último registro anterior o igual a esa fecha)
@@ -371,15 +382,15 @@ async function fichaEstacion(e, { estaciones, infoProv, infoMun, mediaNac, fecha
 
   const html = pagina({
     prefijo, ruta,
-    title: `GLP en ${e.nombre}: ${euro(e.precio)}/L hoy | glpfinder`,
-    description: `Precio del GLP hoy en ${e.rotulo}, ${lugar}: ${euro(e.precio)} el litro. ${fraseZona.charAt(0).toUpperCase() + fraseZona.slice(1)}. Evolución del precio y gasolineras con autogás cercanas.`,
+    title: `GLP en ${e.nombre}: ${euro(e.precio)}/L ${HOY} | glpfinder`,
+    description: `Precio del GLP ${HOY} en ${e.rotulo}, ${lugar}: ${euro(e.precio)} el litro. ${fraseZona.charAt(0).toUpperCase() + fraseZona.slice(1)}. Evolución del precio y gasolineras con autogás cercanas.`,
     h1: `GLP en ${e.nombre}`,
     lead: `${esc(lugar)}. Precio oficial del ${esc(fecha)}.`,
     jsonld: [jsonMigas(items), jsonGas, jsonFAQ(faq)],
     cuerpo: {
       migas: migas(prefijo, items),
       html: `        <div class="seo-resumen">
-            <div><strong class="precio-${cls}">${euro(e.precio)}</strong><span>Precio del GLP hoy</span></div>
+            <div><strong class="precio-${cls}">${euro(e.precio)}</strong><span>Precio del GLP ${HOY}</span></div>
             <div><strong>${euro(refZona.media)}</strong><span>Media ${refZona.tipo === "municipio" ? "en " + esc(e.municipio) : "en la provincia"}</span></div>
             <div><strong>${pos}.ª</strong><span>más barata de ${nProv} en ${esc(prov.nombre)}</span></div>
         </div>
@@ -388,7 +399,7 @@ async function fichaEstacion(e, { estaciones, infoProv, infoMun, mediaNac, fecha
             <a class="btn btn--verde" href="https://www.google.com/maps/dir/?api=1&amp;destination=${e.lat},${e.lng}" rel="noopener" target="_blank">Cómo llegar con Google Maps</a>
             <a class="btn btn--azul" href="https://waze.com/ul?ll=${e.lat},${e.lng}&amp;navigate=yes" rel="noopener" target="_blank">Ir con Waze</a>
         </div>
-        <p class="seo-texto">El GLP en <strong>${esc(e.rotulo)}</strong>, en ${esc(e.direccion)}, ${esc(e.municipio)}, cuesta hoy ${euro(e.precio)} el litro, ${esc(fraseZona)}. Es la ${pos}.ª gasolinera con autogás más barata de las ${nProv} de ${esc(prov.nombre)}${Math.abs(e.precio - mediaNac) >= 0.005 ? ` y está ${comparar(e.precio, mediaNac)} (${euro(mediaNac)})` : ""}. ${fraseTendencia} Llenar un depósito de 40 litros cuesta unos ${euro(e.precio * 40, 2)}.</p>
+        <p class="seo-texto">El GLP en <strong>${esc(e.rotulo)}</strong>, en ${esc(e.direccion)}, ${esc(e.municipio)}, cuesta ${HOY} ${euro(e.precio)} el litro, ${esc(fraseZona)}. Es la ${pos}.ª gasolinera con autogás más barata de las ${nProv} de ${esc(prov.nombre)}${Math.abs(e.precio - mediaNac) >= 0.005 ? ` y está ${comparar(e.precio, mediaNac)} (${euro(mediaNac)})` : ""}. ${fraseTendencia} Llenar un depósito de 40 litros cuesta unos ${euro(e.precio * 40, 2)}.</p>
         <section class="seo-bloque">
             <h2>Evolución del precio</h2>
             ${grafica}${cifrasHist}
@@ -415,6 +426,13 @@ async function main() {
   datos.ListaEESSPrecio = datos.filas.map((f) => Object.fromEntries(datos.campos.map((c, i) => [c, f[i]])));
   const fecha = fechaLarga(datos.Fecha);
   const hoyISO = new Date().toISOString().slice(0, 10);
+  if (datosViejos(datos.Fecha)) {
+    HOY = `el ${diaMes(datos.Fecha)}`;
+    HOY_M = `El ${diaMes(datos.Fecha)}`;
+    AVISO_VIEJOS = `
+            <p class="aviso-datos" role="note">No hemos podido actualizar los precios desde el ${esc(fecha)}. Pueden haber cambiado: comprueba el precio en la gasolinera.</p>`;
+    console.log(`::warning::Páginas generadas con precios del ${datos.Fecha}: los textos usan esa fecha en vez de "hoy".`);
+  }
 
   const estaciones = datos.ListaEESSPrecio.map((e) => ({
     id: e.IDEESS, rotulo: (e["Rótulo"] || "Sin rótulo").trim(), direccion: titulo(e["Dirección"] || ""),
@@ -424,6 +442,10 @@ async function main() {
     carretera: extraerCarretera(e["Dirección"]),
   })).filter((e) => e.precio > 0 && PROVINCIAS[e.prov] && isFinite(e.lat) && isFinite(e.lng));
   for (const e of estaciones) e.slug = slugEstacion(e.rotulo, e.municipio, e.id);
+  // Fecha del último cambio de precio de cada gasolinera: es el lastmod de su ficha en el sitemap,
+  // y el de las páginas que la incluyen es el más reciente de sus gasolineras.
+  for (const e of estaciones) e.cambio = ultimoCambio(await leerHistorial(e.id));
+  const ultimoDe = (lista) => lista.reduce((m, e) => (e.cambio && (!m || e.cambio > m) ? e.cambio : m), null);
   // Carreteras con al menos 3 gasolineras de GLP: tienen su propia página
   const porCarretera = {};
   for (const e of estaciones) if (e.carretera) (porCarretera[e.carretera.codigo] ||= []).push(e);
@@ -451,7 +473,8 @@ async function main() {
   await rm(path.join(PUBLIC, "guias"), { recursive: true, force: true });
   const infoProv = {};  // cod -> { nombre, sp, ccaa, media, lista ordenada }
   const infoMun = {};   // "cod|municipio" -> { media, n, ruta (si tiene página) }
-  const urls = [{ loc: SITE_URL, freq: "hourly", pri: "1.0" }, { loc: SITE_URL + "glp/", freq: "hourly", pri: "0.9" }];
+  const modGlobal = ultimoDe(estaciones);
+  const urls = [{ loc: SITE_URL, mod: modGlobal }, { loc: SITE_URL + "glp/", mod: modGlobal }];
   const resumenProv = [];
 
   for (const [cod, lista] of Object.entries(porProv)) {
@@ -476,10 +499,10 @@ async function main() {
     const prefijo = "../../";
     const rutaProv = `glp/${sp}/`;
     const faq = [
-      [`¿Cuál es la gasolinera de GLP más barata de ${nombre} hoy?`, `Según los precios oficiales del ${fecha}, es ${barata.rotulo} (${barata.direccion}, ${barata.municipio}), con el autogás a ${euro(barata.precio)} el litro.`],
+      [`¿Cuál es la gasolinera de GLP más barata de ${nombre} ${HOY}?`, `Según los precios oficiales del ${fecha}, es ${barata.rotulo} (${barata.direccion}, ${barata.municipio}), con el autogás a ${euro(barata.precio)} el litro.`],
       [`¿Cuál es el precio medio del GLP en ${nombre}?`, `El precio medio del GLP en ${nombre} es de ${euro(m)} el litro, ${comparar(m, mediaNac)} (${euro(mediaNac)}).`],
       [`¿Cuántas gasolineras venden GLP en ${nombre}?`, `Hay ${lista.length} ${lista.length === 1 ? "gasolinera" : "gasolineras"} con autogás (GLP) en la provincia de ${nombre}.`],
-      ["¿Cada cuánto se actualizan los precios?", "glpfinder descarga los precios oficiales del Ministerio cada dos horas. Las gasolineras están obligadas a comunicar cualquier cambio de precio."],
+      ["¿Cada cuánto se actualizan los precios?", "glpfinder descarga los precios oficiales del Ministerio varias veces al día. Las gasolineras están obligadas a comunicar cualquier cambio de precio."],
     ];
     const items = [{ nombre: "Precios del GLP", href: "../", ruta: "glp/" }, { nombre, href: "./", ruta: rutaProv }];
     const htmlMun = municipios.length ? `        <section class="seo-bloque">
@@ -491,10 +514,10 @@ ${municipios.map((x) => `                <li><a href="${x.sm}/">${esc(x.mun)}</a
 
     const htmlProv = pagina({
       prefijo, ruta: rutaProv,
-      title: `Gasolineras de GLP en ${nombre}: precio del autogás hoy | glpfinder`,
-      description: `Precio del GLP hoy en ${nombre}: ${lista.length} gasolineras con autogás ordenadas de más barata a más cara. La más barata, ${barata.rotulo} en ${barata.municipio}, a ${euro(barata.precio)}/L.`,
+      title: `Gasolineras de GLP en ${nombre}: precio del autogás ${HOY} | glpfinder`,
+      description: `Precio del GLP ${HOY} en ${nombre}: ${lista.length} gasolineras con autogás ordenadas de más barata a más cara. La más barata, ${barata.rotulo} en ${barata.municipio}, a ${euro(barata.precio)}/L.`,
       h1: `Gasolineras de GLP en ${nombre}`,
-      lead: `Precio del autogás hoy en las ${lista.length} gasolineras de la provincia, de la más barata a la más cara. Actualizado el ${esc(fecha)}.`,
+      lead: `Precio del autogás ${HOY} en las ${lista.length} gasolineras de la provincia, de la más barata a la más cara. Actualizado el ${esc(fecha)}.`,
       jsonld: [jsonMigas(items), jsonFAQ(faq)],
       cuerpo: {
         migas: migas(prefijo, items),
@@ -512,7 +535,7 @@ ${faqHTML(faq)}
     });
     await mkdir(path.join(PUBLIC, rutaProv), { recursive: true });
     await writeFile(path.join(PUBLIC, rutaProv, "index.html"), htmlProv);
-    urls.push({ loc: SITE_URL + rutaProv, freq: "hourly", pri: "0.8" });
+    urls.push({ loc: SITE_URL + rutaProv, mod: ultimoDe(lista) });
 
     // Páginas de municipio
     for (const x of municipios) {
@@ -526,8 +549,8 @@ ${faqHTML(faq)}
       const itemsM = [...items.map((it, i) => ({ ...it, href: i === 0 ? "../../" : "../" })), { nombre: x.mun, href: "./", ruta: rutaMun }];
       const htmlMunP = pagina({
         prefijo: pm, ruta: rutaMun,
-        title: `GLP en ${x.mun}: gasolineras con autogás y precio hoy | glpfinder`,
-        description: `Precio del GLP hoy en ${x.mun} (${nombre}): ${x.l.length} gasolineras con autogás. La más barata, ${bm.rotulo}, a ${euro(bm.precio)}/L.`,
+        title: `GLP en ${x.mun}: gasolineras con autogás y precio ${HOY} | glpfinder`,
+        description: `Precio del GLP ${HOY} en ${x.mun} (${nombre}): ${x.l.length} gasolineras con autogás. La más barata, ${bm.rotulo}, a ${euro(bm.precio)}/L.`,
         h1: `GLP en ${x.mun}`,
         lead: `Las ${x.l.length} gasolineras con autogás de ${esc(x.mun)} (${esc(nombre)}), de la más barata a la más cara. Actualizado el ${esc(fecha)}.`,
         jsonld: [jsonMigas(itemsM), jsonFAQ(faqM)],
@@ -546,19 +569,19 @@ ${faqHTML(faqM)}
       });
       await mkdir(path.join(PUBLIC, rutaMun), { recursive: true });
       await writeFile(path.join(PUBLIC, rutaMun, "index.html"), htmlMunP);
-      urls.push({ loc: SITE_URL + rutaMun, freq: "hourly", pri: "0.6" });
+      urls.push({ loc: SITE_URL + rutaMun, mod: ultimoDe(x.l) });
     }
   }
 
   // ---------- fichas de gasolinera ----------
   for (const e of estaciones) {
     await fichaEstacion(e, { estaciones, infoProv, infoMun, mediaNac, fecha, hoyISO, porCarretera });
-    urls.push({ loc: `${SITE_URL}gasolinera/${e.slug}/`, freq: "daily", pri: "0.5" });
+    urls.push({ loc: `${SITE_URL}gasolinera/${e.slug}/`, mod: e.cambio });
   }
 
 
   // ---------- guías ----------
-  const guias = construirGuias({ medias: datos.medias, nGLP: estaciones.length, totalEstaciones: datos.totalEstaciones, fecha, esc });
+  const guias = construirGuias({ medias: datos.medias, nGLP: estaciones.length, totalEstaciones: datos.totalEstaciones, fecha, esc, hoy: HOY });
   const itemsGu = [{ nombre: "Guías", href: "../", ruta: "guias/" }];
   for (const g of guias) {
     const ruta = `guias/${g.slug}/`;
@@ -567,7 +590,7 @@ ${faqHTML(faqM)}
       prefijo: "../../", ruta, seccion: "guias", title: g.title, description: g.description, h1: g.h1, lead: esc(g.lead),
       jsonld: [jsonMigas(items), {
         "@context": "https://schema.org", "@type": "Article", headline: g.h1, description: g.description,
-        inLanguage: "es-ES", datePublished: "2026-10-21", dateModified: hoyISO, mainEntityOfPage: SITE_URL + ruta,
+        inLanguage: "es-ES", datePublished: "2026-10-21", dateModified: modGlobal || "2026-10-21", mainEntityOfPage: SITE_URL + ruta,
         image: `${SITE_URL}img/og.png`, author: { "@type": "Organization", name: "glpfinder", url: SITE_URL },
         publisher: { "@type": "Organization", name: "glpfinder", logo: { "@type": "ImageObject", url: `${SITE_URL}img/icono-512.png` } },
       }, jsonFAQ(g.faq)],
@@ -587,7 +610,7 @@ ${faqHTML(g.faq)}
     });
     await mkdir(path.join(PUBLIC, ruta), { recursive: true });
     await writeFile(path.join(PUBLIC, ruta, "index.html"), html);
-    urls.push({ loc: SITE_URL + ruta, freq: "daily", pri: "0.7" });
+    urls.push({ loc: SITE_URL + ruta, mod: modGlobal });
   }
   const htmlGu = pagina({
     prefijo: "../", ruta: "guias/", seccion: "guias",
@@ -605,7 +628,7 @@ ${CTA_TELEGRAM}`,
     },
   });
   await writeFile(path.join(PUBLIC, "guias", "index.html"), htmlGu);
-  urls.push({ loc: SITE_URL + "guias/", freq: "daily", pri: "0.7" });
+  urls.push({ loc: SITE_URL + "guias/", mod: modGlobal });
   const bloqueGuias = `        <section class="seo-bloque">
             <h2>Guías del GLP</h2>
             <ul class="lista-enlaces">
@@ -644,7 +667,7 @@ ${guias.map((g) => `                <li><a href="../guias/${g.slug}/">${esc(g.co
     const html = pagina({
       prefijo: "../../../", ruta,
       title: `Gasolineras de GLP en la ${cod}: precios por kilómetro | glpfinder`,
-      description: `Las ${lista.length} gasolineras con GLP de la ${cod}${desc ? ", " + desc : ""}, ordenadas por kilómetro con su precio de hoy. La más barata: ${barata.rotulo} ${barata.municipio}, ${euro(barata.precio)}/L.`,
+      description: `Las ${lista.length} gasolineras con GLP de la ${cod}${desc ? ", " + desc : ""}, ordenadas por kilómetro con su precio ${HOY === "hoy" ? "de hoy" : "del " + HOY.slice(3)}. La más barata: ${barata.rotulo} ${barata.municipio}, ${euro(barata.precio)}/L.`,
       h1: `Gasolineras de GLP en la ${cod}`,
       lead: `${desc ? esc(desc) + ". " : ""}${lista.length} gasolineras con autogás ordenadas por punto kilométrico. Precios oficiales del ${esc(fecha)}.`,
       jsonld: [jsonMigas([...itemsCa.map((it) => ({ ...it, href: "../" + it.href })), { nombre: cod, href: "./", ruta }]), jsonFAQ(faq)],
@@ -670,14 +693,14 @@ ${faqHTML(faq)}
     });
     await mkdir(path.join(PUBLIC, ruta), { recursive: true });
     await writeFile(path.join(PUBLIC, ruta, "index.html"), html);
-    urls.push({ loc: SITE_URL + ruta, freq: "daily", pri: "0.6" });
+    urls.push({ loc: SITE_URL + ruta, mod: ultimoDe(lista) });
   }
   if (codigos.length) {
     const lista = resumenCa.map((c) => `                <li><a href="${c.sc}/">${esc(c.cod)}</a><span>${c.n} gasolineras · desde ${euro(c.min)}</span></li>`).join("\n");
     const htmlCa = pagina({
       prefijo: "../../", ruta: "glp/carreteras/",
       title: "Gasolineras de GLP por carretera y autovía | glpfinder",
-      description: `Dónde repostar GLP en las autovías y carreteras nacionales de España: ${codigos.length} carreteras con sus gasolineras de autogás ordenadas por kilómetro y su precio de hoy.`,
+      description: `Dónde repostar GLP en las autovías y carreteras nacionales de España: ${codigos.length} carreteras con sus gasolineras de autogás ordenadas por kilómetro y su precio ${HOY === "hoy" ? "de hoy" : "del " + HOY.slice(3)}.`,
       h1: "Gasolineras de GLP por carretera",
       lead: `Para viajar con GLP: las gasolineras de autogás de cada autovía y carretera nacional, ordenadas por kilómetro. Precios del ${esc(fecha)}.`,
       jsonld: [jsonMigas(itemsCa.map((it) => ({ ...it, href: it.ruta === "glp/" ? "../" : "./" })))],
@@ -693,7 +716,7 @@ ${CTA_TELEGRAM}`,
     });
     await mkdir(path.join(PUBLIC, "glp", "carreteras"), { recursive: true });
     await writeFile(path.join(PUBLIC, "glp", "carreteras", "index.html"), htmlCa);
-    urls.push({ loc: SITE_URL + "glp/carreteras/", freq: "daily", pri: "0.7" });
+    urls.push({ loc: SITE_URL + "glp/carreteras/", mod: ultimoDe(codigos.flatMap((c) => porCarretera[c])) });
   }
   const bloqueCarreteras = codigos.length ? `        <section class="seo-bloque">
             <h2>GLP por carretera</h2>
@@ -744,7 +767,7 @@ ${l.map((v) => `                <li><img src="../../img/marcas/${logo(v.rotulo)}
       jsonld: [jsonMigas(itemsE), jsonFAQ(faqE)],
       cuerpo: {
         migas: migas("../../", itemsE),
-        html: `${resumen([[euro(actual.precio), "Media nacional hoy"], [flecha(dNac), `En ${dias} días`], [`${cambiaron.length}`, "Gasolineras que han cambiado el precio"]])}
+        html: `${resumen([[euro(actual.precio), `Media nacional ${HOY}`], [flecha(dNac), `En ${dias} días`], [`${cambiaron.length}`, "Gasolineras que han cambiado el precio"]])}
         <section class="seo-bloque">
             <h2>Media nacional día a día</h2>
             ${graficaSVG(serie.slice(-180))}
@@ -753,7 +776,7 @@ ${l.map((v) => `                <li><img src="../../img/marcas/${logo(v.rotulo)}
             <h2>Por comunidad autónoma</h2>
         <div class="tabla-envoltorio">
         <table class="tabla-precios">
-            <thead><tr><th scope="col">Comunidad</th><th scope="col">Hace ${dias} días</th><th scope="col">Hoy</th><th scope="col">Cambio</th></tr></thead>
+            <thead><tr><th scope="col">Comunidad</th><th scope="col">Hace ${dias} días</th><th scope="col">${HOY_M}</th><th scope="col">Cambio</th></tr></thead>
             <tbody>
 ${filasCCAA.map((f) => `            <tr><td>${esc(CCAA[f.c])}</td><td>${euro(f.antes)}</td><td>${euro(f.ahora)}</td><td>${flecha(f.ahora - f.antes)}</td></tr>`).join("\n")}
             </tbody>
@@ -775,7 +798,7 @@ ${faqHTML(faqE)}
     });
     await mkdir(path.join(PUBLIC, "glp", "evolucion"), { recursive: true });
     await writeFile(path.join(PUBLIC, "glp", "evolucion", "index.html"), htmlE);
-    urls.push({ loc: SITE_URL + "glp/evolucion/", freq: "daily", pri: "0.7" });
+    urls.push({ loc: SITE_URL + "glp/evolucion/", mod: modGlobal });
     bloqueEvolucion = `        <p class="seo-texto">En los últimos ${dias} días la media nacional ha ${Math.abs(dNac) < 0.0005 ? "seguido igual" : (dNac < 0 ? "bajado " : "subido ") + ctsTxt(dNac)}. <a href="evolucion/">Ver la evolución del precio del GLP</a>.</p>`;
   }
 
@@ -792,24 +815,24 @@ ${ps.sort((a, b) => a.nombre.localeCompare(b.nombre, "es")).map((p) => `        
   const provCara = [...resumenProv].sort((a, b) => b.media - a.media)[0];
   const top = ordenadas.slice(0, 15).map((e) => ({ ...e, municipio: `${e.municipio} (${PROVINCIAS[e.prov][0]})` }));
   const faqG = [
-    ["¿Cuál es el precio medio del GLP en España hoy?", `El precio medio del GLP (autogás) en España es de ${euro(mediaNac)} el litro según los datos oficiales del ${fecha}.`],
+    [`¿Cuál es el precio medio del GLP en España ${HOY}?`, `El precio medio del GLP (autogás) en España es de ${euro(mediaNac)} el litro según los datos oficiales del ${fecha}.`],
     ["¿Dónde está el GLP más barato de España?", `La gasolinera con el GLP más barato es ${ordenadas[0].rotulo} en ${ordenadas[0].municipio} (${PROVINCIAS[ordenadas[0].prov][0]}), a ${euro(ordenadas[0].precio)} el litro. Por provincias, la media más baja es la de ${provBarata.nombre} (${euro(provBarata.media)}).`],
     ["¿Cuántas gasolineras venden GLP en España?", `Hay ${estaciones.length} gasolineras con autogás en España según el registro del Ministerio.`],
-    ["¿De dónde salen los precios?", "De la base de datos oficial del Ministerio para la Transición Ecológica, a la que las gasolineras están obligadas a comunicar sus precios. glpfinder la consulta cada dos horas."],
+    ["¿De dónde salen los precios?", "De la base de datos oficial del Ministerio para la Transición Ecológica, a la que las gasolineras están obligadas a comunicar sus precios. glpfinder la consulta varias veces al día."],
   ];
   const itemsG = [{ nombre: "Precios del GLP", href: "./", ruta: "glp/" }];
   const htmlG = pagina({
     prefijo: "../", ruta: "glp/",
-    title: `Precio del GLP hoy en España por provincias | glpfinder`,
-    description: `Precio medio del autogás hoy en España: ${euro(mediaNac)}/L. Consulta el GLP más barato de cada provincia y las ${estaciones.length} gasolineras con GLP, con precios oficiales actualizados.`,
-    h1: "Precio del GLP hoy en España",
+    title: `Precio del GLP ${HOY} en España por provincias | glpfinder`,
+    description: `Precio medio del autogás ${HOY} en España: ${euro(mediaNac)}/L. Consulta el GLP más barato de cada provincia y las ${estaciones.length} gasolineras con GLP, con precios oficiales actualizados.`,
+    h1: `Precio del GLP ${HOY} en España`,
     lead: `Media nacional, las gasolineras más baratas y el precio del autogás en cada provincia. Actualizado el ${esc(fecha)}.`,
     jsonld: [jsonMigas(itemsG), jsonFAQ(faqG)],
     cuerpo: {
       migas: migas("../", itemsG),
       html: `${resumen([[euro(mediaNac), "Media nacional"], [euro(ordenadas[0].precio), "La más barata de España"], [String(estaciones.length), "Gasolineras con GLP"]])}
 ${bloqueEvolucion}
-        <p class="seo-texto">Hoy el GLP cuesta de media ${euro(mediaNac)} el litro en España. La provincia con el autogás más barato es <strong>${esc(provBarata.nombre)}</strong> (${euro(provBarata.media)} de media) y la más cara, ${esc(provCara.nombre)} (${euro(provCara.media)}).</p>
+        <p class="seo-texto">${HOY_M} el GLP cuesta de media ${euro(mediaNac)} el litro en España. La provincia con el autogás más barato es <strong>${esc(provBarata.nombre)}</strong> (${euro(provBarata.media)} de media) y la más cara, ${esc(provCara.nombre)} (${euro(provCara.media)}).</p>
         <section class="seo-bloque">
             <h2>Las 15 gasolineras de GLP más baratas de España</h2>
 ${tablaEstaciones(top, "../", { mediaRef: mediaNac })}
@@ -830,10 +853,11 @@ ${faqHTML(faqG)}
   await mkdir(path.join(PUBLIC, "glp"), { recursive: true });
   await writeFile(path.join(PUBLIC, "glp", "index.html"), htmlG);
 
-  for (const pg of ["contacto.html", "aviso-legal.html", "privacidad.html", "cookies.html"]) urls.push({ loc: SITE_URL + pg, freq: "yearly", pri: "0.2" });
+  // Páginas legales: sin lastmod (no se conoce la fecha de su última edición desde aquí)
+  for (const pg of ["contacto.html", "aviso-legal.html", "privacidad.html", "cookies.html"]) urls.push({ loc: SITE_URL + pg });
   const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urls.map((u) => `  <url><loc>${u.loc}</loc><lastmod>${hoyISO}</lastmod><changefreq>${u.freq}</changefreq><priority>${u.pri}</priority></url>`).join("\n")}
+${urls.map((u) => `  <url><loc>${u.loc}</loc>${u.mod ? `<lastmod>${u.mod}</lastmod>` : ""}</url>`).join("\n")}
 </urlset>
 `;
   await writeFile(path.join(PUBLIC, "sitemap.xml"), sitemap);

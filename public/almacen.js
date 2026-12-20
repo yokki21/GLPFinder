@@ -36,11 +36,16 @@ function leerLocal(clave, porDefecto) {
         return porDefecto;
     }
 }
+// Devuelve false si el navegador no deja guardar (modo privado, almacenamiento lleno…)
 function escribirLocal(clave, valor) {
     try {
         if (valor === null) localStorage.removeItem(clave);
         else localStorage.setItem(clave, JSON.stringify(valor));
-    } catch (e) { console.warn('No se pudo guardar en el navegador:', e); }
+        return true;
+    } catch (e) {
+        console.warn('No se pudo guardar en el navegador:', e);
+        return false;
+    }
 }
 
 // ---------- Sesión ----------
@@ -116,7 +121,8 @@ export async function guardarFavorita(id, datos) {
     if (!u) {
         const favs = leerLocal(CLAVE_FAVORITAS, {});
         favs[id] = datos;
-        return escribirLocal(CLAVE_FAVORITAS, favs);
+        if (!escribirLocal(CLAVE_FAVORITAS, favs)) throw new Error('No se pudo guardar en el navegador');
+        return;
     }
     const { db, doc, setDoc } = await firestore();
     await setDoc(doc(db, "users", u.uid, "favoritos", id), datos);
@@ -127,7 +133,8 @@ export async function quitarFavorita(id) {
     if (!u) {
         const favs = leerLocal(CLAVE_FAVORITAS, {});
         delete favs[id];
-        return escribirLocal(CLAVE_FAVORITAS, favs);
+        if (!escribirLocal(CLAVE_FAVORITAS, favs)) throw new Error('No se pudo guardar en el navegador');
+        return;
     }
     const { db, doc, deleteDoc } = await firestore();
     await deleteDoc(doc(db, "users", u.uid, "favoritos", id));

@@ -42,7 +42,7 @@ async function cacheYActualiza(peticion, e) {
         return resp;
     }).catch(() => null);
     if (guardada) { e.waitUntil(red); return guardada; }
-    // Sin conexión y sin esta versión exacta (p. ej. styles.css?v=21): sirve la última que haya
+    // Sin conexión y sin esta versión exacta (p. ej. styles.css?v=22): sirve la última que haya
     return (await red) || (await cache.match(peticion, { ignoreSearch: true })) || Response.error();
 }
 
