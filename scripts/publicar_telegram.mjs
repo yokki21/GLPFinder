@@ -6,6 +6,7 @@
 
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { datosViejos, HORAS_DATOS_VIEJOS } from "./fecha.mjs";
 
 const SITE = "https://glpfinder.es/";
 const CAMPO_GLP = "Precio Gases licuados del petróleo";
@@ -101,6 +102,11 @@ async function main() {
   ].join("\n");
 
   const token = process.env.TELEGRAM_TOKEN, canal = process.env.TELEGRAM_CANAL;
+  // Con precios de hace más de un día no se publica "Precio del GLP hoy": sería falso
+  if (!prueba && datosViejos(d.Fecha)) {
+    console.log(`::error::No se publica: los precios son del ${d.Fecha} (más de ${HORAS_DATOS_VIEJOS} h).`);
+    process.exit(1);
+  }
   if (prueba || !token || !canal) {
     console.log(texto.replace("__BOT__", "🤖 ¿Dónde repostar ahora mismo? Escríbele una dirección o mándale tu ubicación a @bot"));
     if (!prueba) console.log("Faltan los secretos TELEGRAM_TOKEN o TELEGRAM_CANAL: no se publica nada.");

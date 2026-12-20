@@ -24,8 +24,9 @@
     <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
     <link rel="icon" type="image/png" sizes="32x32" href="img/favicon-32.png">
     <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
-    <link rel="stylesheet" href="styles.css?v=21">
-    <link rel="preconnect" href="https://www.ign.es" crossorigin>
+    <link rel="stylesheet" href="styles.css?v=22">
+    <!-- Sin crossorigin: las teselas se piden como <img> normales y no reutilizarían una conexión CORS -->
+    <link rel="preconnect" href="https://www.ign.es">
     <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
     
     <script type="application/ld+json">
@@ -1348,7 +1349,7 @@
 
     <script type="module">
         import { initRouteModule, calcularRuta, limpiarRuta } from './routes.js?v=3';
-        import { leerFavoritas, guardarFavorita, quitarFavorita, leerVehiculo } from './almacen.js?v=3';
+        import { leerFavoritas, guardarFavorita, quitarFavorita, leerVehiculo } from './almacen.js?v=4';
 
         initRouteModule(map);
         window._calcularRuta = calcularRuta;
@@ -1394,6 +1395,18 @@
                 else await guardarFavorita(id, { nombre, lat, lng, direccion, localidad, precio });
             } catch (e) {
                 console.error('No se pudo guardar la favorita:', e);
+                // Se deshace el cambio en pantalla para no hacer creer que se ha guardado
+                if (esFav) { if (!window.misFavoritosIds.includes(id)) window.misFavoritosIds.push(id); }
+                else window.misFavoritosIds = window.misFavoritosIds.filter(i => i !== id);
+                const st = [...document.querySelectorAll(`#star-${id}`)].pop();
+                if (st) st.classList.toggle('active', esFav);
+                window.isRefreshingMap = true;
+                window.idPopupForzado = id;
+                window.actualizarPinesVisibles();
+                window.isRefreshingMap = false;
+                mostrarAviso(esFav
+                    ? 'No se ha podido quitar de favoritas. Revisa tu conexión y vuelve a intentarlo.'
+                    : 'No se ha podido guardar en favoritas. Revisa tu conexión y vuelve a intentarlo.');
             }
         };
     </script>

@@ -1,11 +1,13 @@
 // Descarga los precios del Ministerio y genera los datos estáticos de la web:
 //   public/data/precios.json          -> estaciones con GLP (formato compacto: campos + filas) y medias nacionales
 //   public/data/historial/<IDEESS>.json -> histórico diario del precio del GLP
-// Se ejecuta desde GitHub Actions (ver .github/workflows/actualizar-datos.yml).
+// Se ejecuta desde GitHub Actions (ver .github/workflows/actualizar-y-desplegar.yml).
 // Uso local: node scripts/actualizar_datos.mjs [fichero_json_del_ministerio]
 
-import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir, appendFile } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
 import path from "node:path";
+import { horasDesde } from "./fecha.mjs";
 
 // El Ministerio cambió de servidor en 2026: el antiguo (sedeaplicaciones.minetur.gob.es) responde 503.
 // Se prueba primero el nuevo y, si falla, el antiguo. Las rutas y el formato son los mismos.
@@ -13,7 +15,18 @@ const SERVIDORES = [
   "https://energia.serviciosmin.gob.es/ServiciosRestCarburantes/PreciosCarburantes/",
   "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/",
 ];
-let servidorOK = SERVIDORES[0];
+// Desde diciembre de 2026 el servidor nuevo corta las conexiones que llegan desde GitHub Actions
+// (desde una conexión doméstica en España sí responde). Por eso hay dos rutas alternativas:
+// 1. El Worker de Cloudflare del bot reenvía la petición (bot/worker.js, ruta /ministerio/).
+//    Secretos del repositorio: WORKER_DATOS_URL (https://<tu-worker>.workers.dev) y WORKER_DATOS_CLAVE.
+const WORKER_URL = (process.env.WORKER_DATOS_URL || "").trim().replace(/\/+$/, "");
+const WORKER_CLAVE = (process.env.WORKER_DATOS_CLAVE || "").trim();
+// 2. Una copia que sube un ordenador de casa a la release "datos-casa" (scripts/subir_desde_casa.mjs).
+//    Solo se usa si es reciente.
+const COPIA_CASA = process.env.COPIA_CASA_URL
+  || `https://github.com/${process.env.GITHUB_REPOSITORY || "yokki21/GLPFinder"}/releases/download/datos-casa/ministerio.json.gz`;
+const HORAS_COPIA_CASA = 6;
+let origen = "";
 // Si el Ministerio no responde, se vuelve a publicar la última copia buena de la web en vez de fallar
 const COPIA_PUBLICADA = "https://glpfinder.es/data/precios.json";
 const DIR_DATOS = path.join("public", "data");
@@ -29,26 +42,67 @@ const CAMPOS = [
 
 const aNumero = (txt) => (txt ? parseFloat(String(txt).replace(",", ".")) : NaN);
 
+// Formas de pedir una ruta del servicio del Ministerio, por orden de preferencia
+function fuentes(ruta) {
+  const lista = SERVIDORES.map((base) => ({ nombre: new URL(base).host, url: base + ruta }));
+  if (WORKER_URL && WORKER_CLAVE) {
+    lista.push({ nombre: "Worker de Cloudflare", url: `${WORKER_URL}/ministerio/${ruta}`, headers: { "X-Clave": WORKER_CLAVE } });
+  }
+  return lista;
+}
+
+async function pedirJSON(fuente, ms) {
+  const res = await fetch(fuente.url, { headers: fuente.headers, signal: AbortSignal.timeout(ms) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}${res.status >= 500 ? " " + (await res.text()).slice(0, 200).replace(/\s+/g, " ") : ""}`);
+  return res.json();
+}
+
+// fetch solo dice "fetch failed": la causa real (TLS, DNS, conexión cortada…) va en e.cause
+const motivo = (e) => {
+  const c = e?.cause;
+  return c ? `${e.message} (${[c.code, c.message].filter(Boolean).join(": ")})` : String(e?.message || e);
+};
+
+function comprobarCompleto(datos) {
+  if (!Array.isArray(datos?.ListaEESSPrecio) || datos.ListaEESSPrecio.length < 1000) {
+    throw new Error("Respuesta incompleta del Ministerio");
+  }
+  return datos;
+}
+
+async function copiaDeCasa() {
+  const res = await fetch(COPIA_CASA, { signal: AbortSignal.timeout(60_000) });
+  if (res.status === 404) throw new Error("no hay copia subida");
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const datos = comprobarCompleto(JSON.parse(gunzipSync(Buffer.from(await res.arrayBuffer())).toString("utf8")));
+  const horas = horasDesde(datos.Fecha);
+  if (!(horas <= HORAS_COPIA_CASA)) throw new Error(`la copia es del ${datos.Fecha}, demasiado antigua`);
+  return datos;
+}
+
 async function descargar() {
   let ultimo;
   for (let ronda = 1; ronda <= 3; ronda++) {
-    for (const base of SERVIDORES) {
+    for (const f of fuentes("EstacionesTerrestres/")) {
       try {
-        const res = await fetch(`${base}EstacionesTerrestres/`, { signal: AbortSignal.timeout(120_000) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const datos = await res.json();
-        if (!Array.isArray(datos.ListaEESSPrecio) || datos.ListaEESSPrecio.length < 1000) {
-          throw new Error("Respuesta incompleta del Ministerio");
-        }
-        servidorOK = base;
+        const datos = comprobarCompleto(await pedirJSON(f, 120_000));
+        origen = f.nombre;
         return datos;
       } catch (e) {
         ultimo = e;
-        console.warn(`Ronda ${ronda}, ${new URL(base).host}: ${e.message}`);
+        console.warn(`Ronda ${ronda}, ${f.nombre}: ${motivo(e)}`);
       }
+    }
+    try {
+      const datos = await copiaDeCasa();
+      origen = "copia subida desde casa";
+      return datos;
+    } catch (e) {
+      console.warn(`Ronda ${ronda}, copia de casa: ${motivo(e)}`);
     }
     if (ronda < 3) await new Promise((r) => setTimeout(r, ronda * 30_000));
   }
+  if (!WORKER_URL || !WORKER_CLAVE) console.warn("Aviso: faltan los secretos WORKER_DATOS_URL y WORKER_DATOS_CLAVE; no se ha probado el Worker.");
   throw ultimo;
 }
 
@@ -136,17 +190,21 @@ async function rellenarHuecos(hoy) {
     const f = new Date(Date.parse(hoy + "T12:00:00Z") - k * 864e5).toISOString().slice(0, 10);
     if (f < primera || (cuenta[f] || 0) >= 100) continue;
     const [a, m, d] = f.split("-");
-    try {
-      const res = await fetch(`${servidorOK}EstacionesTerrestresHist/${d}-${m}-${a}`, { signal: AbortSignal.timeout(120_000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const lista = (await res.json()).ListaEESSPrecio || [];
-      const conGLP = lista.filter((e) => aNumero(e[CAMPO_GLP]) > 0);
-      if (conGLP.length < 100) throw new Error(`solo ${conGLP.length} con GLP`);
-      const n = await guardarEnHistorial(conGLP, f, true);
-      console.log(`Historial: rellenado el ${f} con el histórico del Ministerio (${n} gasolineras).`);
-    } catch (e) {
-      console.warn(`Historial: no se pudo rellenar el ${f}: ${e.message}`);
+    const errores = [];
+    for (const fuente of fuentes(`EstacionesTerrestresHist/${d}-${m}-${a}`)) {
+      try {
+        const lista = (await pedirJSON(fuente, 120_000)).ListaEESSPrecio || [];
+        const conGLP = lista.filter((e) => aNumero(e[CAMPO_GLP]) > 0);
+        if (conGLP.length < 100) throw new Error(`solo ${conGLP.length} con GLP`);
+        const n = await guardarEnHistorial(conGLP, f, true);
+        console.log(`Historial: rellenado el ${f} con el histórico del Ministerio (${n} gasolineras, vía ${fuente.nombre}).`);
+        errores.length = 0;
+        break;
+      } catch (e) {
+        errores.push(`${fuente.nombre}: ${motivo(e)}`);
+      }
     }
+    if (errores.length) console.warn(`Historial: no se pudo rellenar el ${f}: ${errores.join("; ")}`);
   }
 }
 
@@ -160,6 +218,12 @@ async function usarCopiaPublicada(motivo) {
   await mkdir(DIR_DATOS, { recursive: true });
   await writeFile(path.join(DIR_DATOS, "precios.json"), JSON.stringify({ ...copia, cambios: [] }));
   console.log(`::warning::El Ministerio no responde (${motivo}). Se vuelve a publicar la copia del ${copia.Fecha}.`);
+  await resumenAction(`⚠️ El Ministerio no responde por ninguna vía. Se vuelve a publicar la copia del **${copia.Fecha}**.`);
+}
+
+// Línea en el resumen de la ejecución de GitHub Actions (se ve sin abrir el registro)
+async function resumenAction(texto) {
+  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, texto + "\n");
 }
 
 async function main() {
@@ -167,7 +231,7 @@ async function main() {
   if (process.argv[2]) datos = JSON.parse(await readFile(process.argv[2], "utf8"));
   else {
     try { datos = await descargar(); }
-    catch (e) { return usarCopiaPublicada(e.message); }
+    catch (e) { return usarCopiaPublicada(motivo(e)); }
   }
   const todas = datos.ListaEESSPrecio;
 
@@ -197,7 +261,8 @@ async function main() {
 
   await mkdir(DIR_DATOS, { recursive: true });
   await writeFile(path.join(DIR_DATOS, "precios.json"), JSON.stringify(salida));
-  console.log(`OK: ${conGLP.length} gasolineras con GLP (de ${todas.length}); historial de ${n}. Medias:`, salida.medias);
+  console.log(`OK: ${conGLP.length} gasolineras con GLP (de ${todas.length}); historial de ${n}. Fuente: ${origen || "fichero local"}. Medias:`, salida.medias);
+  await resumenAction(`✅ Precios del ${datos.Fecha} descargados vía **${origen || "fichero local"}** (${conGLP.length} gasolineras con GLP).`);
 }
 
 main().catch((e) => {
